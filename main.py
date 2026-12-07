@@ -261,7 +261,23 @@ def create_app(
                 resp["rows_affected"] = rows_affected
             return resp
 
-        # query_type == "read": search ChromaDB candidates -> verify SQLite + AST guardrails
+        # query_type == "read":
+        # L1 fast-path: exact normalized SQL lookup in SQLite (skips embedding inference)
+        exact_cache_id = _make_cache_id(parsed.normalized_sql)
+        exact_rows = await asyncio.to_thread(
+            store.get_exact_payload, exact_cache_id, parsed.normalized_sql
+        )
+        if exact_rows is not None:
+            return {
+                "source": "semantic_cache",
+                "cache_id": exact_cache_id,
+                "similarity": 1.0,
+                "normalized_sql": parsed.normalized_sql,
+                "data": exact_rows,
+                "row_count": len(exact_rows),
+            }
+
+        # L2 semantic path: search ChromaDB candidates -> verify SQLite + AST guardrails
         candidates = await asyncio.to_thread(vcache.search_similar, parsed.normalized_sql, 5)
         for cand in candidates:
             cached_rows = await asyncio.to_thread(store.get_payload, cand.cache_id)

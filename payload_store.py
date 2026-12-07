@@ -288,14 +288,17 @@ class PayloadStore:
             row_count=row_count,
         )
 
-    def get_payload(self, cache_id: str) -> list[dict[str, Any]] | None:
-        """Fetch cached rows for cache_id if present and unexpired; updates LRU access time."""
+    def _get_payload_internal(
+        self,
+        cache_id: str,
+        expected_normalized_sql: str | None = None,
+    ) -> list[dict[str, Any]] | None:
         now = time.time()
         with self._lock:
             conn = self._connect()
             try:
                 row = conn.execute(
-                    "SELECT payload_json, expires_at FROM cache_entries WHERE cache_id = ?",
+                    "SELECT normalized_sql, payload_json, expires_at FROM cache_entries WHERE cache_id = ?",
                     (cache_id,),
                 ).fetchone()
                 if row is None:
@@ -304,6 +307,12 @@ class PayloadStore:
                 if float(row["expires_at"]) <= now:
                     conn.execute("DELETE FROM cache_entries WHERE cache_id = ?", (cache_id,))
                     conn.commit()
+                    return None
+
+                if (
+                    expected_normalized_sql is not None
+                    and row["normalized_sql"] != expected_normalized_sql
+                ):
                     return None
 
                 conn.execute(
@@ -316,6 +325,18 @@ class PayloadStore:
                 conn.close()
 
         return json.loads(payload_json)
+
+    def get_payload(self, cache_id: str) -> list[dict[str, Any]] | None:
+        """Fetch cached rows for cache_id if present and unexpired; updates LRU access time."""
+        return self._get_payload_internal(cache_id)
+
+    def get_exact_payload(
+        self,
+        cache_id: str,
+        normalized_sql: str,
+    ) -> list[dict[str, Any]] | None:
+        """Fetch cached rows only when cache_id matches the exact normalized_sql and is unexpired."""
+        return self._get_payload_internal(cache_id, expected_normalized_sql=normalized_sql)
 
     def get_cache_ids_by_table(self, table_name: str) -> list[str]:
         """Return all cache_ids that depend on the given table name."""

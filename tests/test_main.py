@@ -218,6 +218,40 @@ class TestMainProxy(unittest.TestCase):
         self.assertEqual(self.store.get_stats()["entry_count"], 0)
         self.assertEqual(self.vcache.count(), 0)
 
+    def test_l1_fast_path_skips_vector_search(self) -> None:
+        # Warm cache
+        r1 = self.client.post("/query", json={"sql": "SELECT id, name, age FROM users WHERE age > 30"})
+        self.assertEqual(r1.json()["source"], "database_live")
+
+        # Spy on vector_cache.search_similar
+        search_calls = []
+        orig_search = self.vcache.search_similar
+
+        def _tracked_search(*args, **kwargs):
+            search_calls.append(args[0])
+            return orig_search(*args, **kwargs)
+
+        self.vcache.search_similar = _tracked_search
+
+        # Exact/reformatted query hits L1 SQLite directly without invoking vector search
+        r_l1 = self.client.post(
+            "/query",
+            json={"sql": "  select ID, Name, Age from Users where age > 30 -- L1 hit  "},
+        )
+        self.assertEqual(r_l1.status_code, 200)
+        self.assertEqual(r_l1.json()["source"], "semantic_cache")
+        self.assertEqual(r_l1.json()["similarity"], 1.0)
+        self.assertEqual(len(search_calls), 0)
+
+        # Different phrasing/alias falls through L1 to L2 vector search + guardrails
+        r_l2 = self.client.post(
+            "/query",
+            json={"sql": "SELECT u.id, u.name FROM users AS u WHERE u.age > 30"},
+        )
+        self.assertEqual(r_l2.status_code, 200)
+        self.assertEqual(r_l2.json()["source"], "semantic_cache")
+        self.assertEqual(len(search_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
